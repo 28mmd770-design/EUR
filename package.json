@@ -1,0 +1,2064 @@
+{
+  "name": "angular-starter",
+  "private": true,
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build"
+  },
+  "dependencies": {
+    "@angular/common": "^21.1.0",
+    "@angular/compiler": "^21.1.0",
+    "@angular/core": "^21.1.0",
+    "@angular/forms": "^21.1.0",
+    "@angular/platform-browser": "^21.1.0",
+    "@angular/router": "^21.1.0",
+    "rxjs": "^7.8.1",
+    "tslib": "^2.5.0"
+  },
+  "devDependencies": {
+    "@angular/build": "^21.1.0",
+    "@angular/cli": "^21.1.0",
+    "@angular/compiler-cli": "^21.1.0",
+    "typescript": "^5.9.3"
+  }
+}import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, getDoc } from 'firebase/firestore';
+import { 
+  MessageSquare, User, Lock, Send, ShieldAlert, 
+  Snowflake, Gamepad2, LogOut, MessageCircle, 
+  Settings, Trash2, Hash, Flame, ThermometerSnowflake,
+  Megaphone, Shield, UserCog, AlertTriangle, Bot,
+  Mic, Square, X, CheckCheck, Paperclip, Download, FileText,
+  Plus, ChevronRight, Library, Camera, Upload, Code, RefreshCcw
+} from 'lucide-react';
+
+// --- מידע התחלתי למערכת ---
+const INITIAL_USERS = [
+  { id: '1', username: 'מענדלה', password: '7700', role: 'admin' },
+  { id: '2', username: 'יוסי', password: '123', role: 'user' },
+  { id: '3', username: 'דנה', password: '123', role: 'user' },
+];
+
+const INITIAL_MESSAGES = []; // הגדרה חסרה שנוספה לתיקון השגיאה
+
+const INITIAL_BOT_SETTINGS = {
+  greeting: 'ברוך הבא לממלכת הגאולה! אני בוט הגאולה מבוסס בינה מלאכותית תשאל אותי כל שאלה בעולם!',
+  systemPrompt: "אתה בוט חכם שנקרא 'בוט הגאולה'. אתה חולה על דגל משיח. אתה שונא את היצר הרע. עליך לענות על כל שאלה של המשתמש בצורה עניינית, חכמה ומלאת ידע מבוססת על ספרי גאולה ומשיח תוך כדי התשובה, לאזכר שאתה עכשיו לא עובד, ענה בעברית."
+};
+
+const DEFAULT_GAMES_LIST = [
+  { id: 'coldvshot', title: 'מלחמת טמפרטורה', description: 'הקפא את המסך לפני שיהיה חם מדי! משחק אקשן מטורף.', emoji: '🔥🧊', type: 'builtin' },
+  { id: 'tictactoe', title: 'איקס עיגול', description: 'משחק קלאסי לשניים על המחשב עם עיצוב מחודש.', emoji: '❌⭕', type: 'builtin' },
+  { id: 'memory', title: 'זיכרון קפוא', description: 'מצא את הזוגות החורפיים כמה שיותר מהר ובמינימום מהלכים.', emoji: '⛄🧊', type: 'builtin' },
+  { id: 'rps', title: 'אבן נייר ומספריים', description: 'שחק נגד הבוט, צבור נקודות והראה לו מי הבוס האמיתי.', emoji: '✊✋✌️', type: 'builtin' }
+];
+
+const INITIAL_NEWSPAPER_SETTINGS = {
+  issues: [
+    { 
+      id: 1, 
+      title: 'עיתון החורף הראשון', 
+      url: 'https://docs.google.com/document/d/1Uv_lq206eGk3R_hT_sJ6R4eX98wL_8/preview',
+      timestamp: new Date().toISOString()
+    }
+  ]
+};
+
+// --- אתחול Firebase למסד נתונים ---
+let app, auth, db, appId;
+try {
+  const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+  app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+  appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+} catch (e) {
+  console.error("Firebase init error", e);
+}
+
+// --- חיבור לבינה המלאכותית של ג'מיני ---
+const fetchGeminiResponse = async (prompt, systemInstructionText, imageData = null) => {
+  const apiKey = ""; 
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  
+  const parts = [{ text: prompt }];
+  if (imageData) {
+    const base64String = imageData.data.split(',')[1];
+    parts.push({
+      inlineData: { mimeType: imageData.mimeType, data: base64String }
+    });
+  }
+
+  const payload = {
+    contents: [{ role: "user", parts: parts }],
+    systemInstruction: { parts: [{ text: systemInstructionText }] }
+  };
+
+  const retries = [1000, 2000, 4000, 8000, 16000];
+  for (let i = 0; i < retries.length; i++) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new Error('API Error');
+      const result = await response.json();
+      return result.candidates?.[0]?.content?.parts?.[0]?.text || "אופס, קפא לי המוח ולא מצאתי תשובה. נסה שוב!";
+    } catch (error) {
+      if (i === retries.length - 1) return "הייתה שגיאה בחיבור למערכת הקרח המרכזית (ג'מיני). אולי חם מדי בחוץ? נסה שוב מאוחר יותר.";
+      await new Promise(resolve => setTimeout(resolve, retries[i]));
+    }
+  }
+};
+
+export default function App() {
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [activeTab, setActiveTab] = useState('chat'); 
+  const [messages, setMessages] = useState([]);
+  const [adminRegistrationCode, setAdminRegistrationCode] = useState('1');
+  
+  const [botSettings, setBotSettings] = useState(INITIAL_BOT_SETTINGS);
+  const [newspaperSettings, setNewspaperSettings] = useState(INITIAL_NEWSPAPER_SETTINGS);
+  const [games, setGames] = useState([]);
+
+  const [authMode, setAuthMode] = useState('login');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [adminCodeInput, setAdminCodeInput] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // חיבור ראשוני למערכת ההזדהות של פיירבייס
+  useEffect(() => {
+    if (!auth) return;
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch(e) { console.error(e); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setFirebaseUser);
+    return () => unsubscribe();
+  }, []);
+
+  // סנכרון נתונים חי מול מסד הנתונים
+  useEffect(() => {
+    if (!firebaseUser || !db) return;
+
+    // סנכרון משתמשים
+    const usersRef = collection(db, 'artifacts', appId, 'public', 'data', 'app_users');
+    const unsubUsers = onSnapshot(usersRef, (snapshot) => {
+      const fetchedUsers = snapshot.docs.map(d => d.data());
+      if (fetchedUsers.length === 0 && !snapshot.metadata.fromCache) {
+        INITIAL_USERS.forEach(u => setDoc(doc(usersRef, u.id), u));
+      } else if (fetchedUsers.length > 0) {
+        setUsers(fetchedUsers);
+      }
+    }, (err) => console.error("Users error:", err));
+
+    // סנכרון הודעות
+    const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'app_messages');
+    const unsubMessages = onSnapshot(messagesRef, (snapshot) => {
+      const fetchedMessages = snapshot.docs.map(d => d.data());
+      fetchedMessages.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+      if (fetchedMessages.length === 0 && !snapshot.metadata.fromCache) {
+         INITIAL_MESSAGES.forEach(m => setDoc(doc(messagesRef, m.id.toString()), m));
+      } else {
+         setMessages(fetchedMessages);
+      }
+    }, (err) => console.error("Messages error:", err));
+
+    // סנכרון הגדרות בוט
+    const botSettingsRef = collection(db, 'artifacts', appId, 'public', 'data', 'app_bot_settings');
+    const unsubBotSettings = onSnapshot(botSettingsRef, (snapshot) => {
+       if (snapshot.docs.length === 0 && !snapshot.metadata.fromCache) {
+          setDoc(doc(botSettingsRef, 'settings'), INITIAL_BOT_SETTINGS);
+       } else if (snapshot.docs.length > 0) {
+          setBotSettings(snapshot.docs[0].data());
+       }
+    }, (err) => console.error("Bot settings error:", err));
+
+    // סנכרון הגדרות עיתון
+    const newspaperSettingsRef = collection(db, 'artifacts', appId, 'public', 'data', 'app_newspaper_settings');
+    const unsubNewspaperSettings = onSnapshot(newspaperSettingsRef, (snapshot) => {
+      if (snapshot.docs.length === 0 && !snapshot.metadata.fromCache) {
+         setDoc(doc(newspaperSettingsRef, 'settings'), INITIAL_NEWSPAPER_SETTINGS);
+      } else if (snapshot.docs.length > 0) {
+         setNewspaperSettings(snapshot.docs[0].data());
+      }
+    }, (err) => console.error("Newspaper settings error:", err));
+
+    // סנכרון משחקים (מובנים + מותאמים אישית)
+    const gamesRef = collection(db, 'artifacts', appId, 'public', 'data', 'app_custom_games');
+    const unsubGames = onSnapshot(gamesRef, (snapshot) => {
+      if (snapshot.docs.length === 0 && !snapshot.metadata.fromCache) {
+         setDoc(doc(gamesRef, 'settings'), { games: DEFAULT_GAMES_LIST });
+      } else if (snapshot.docs.length > 0) {
+         setGames(snapshot.docs[0].data().games || []);
+      }
+    }, (err) => console.error("Games error:", err));
+
+    return () => { unsubUsers(); unsubMessages(); unsubBotSettings(); unsubNewspaperSettings(); unsubGames(); };
+  }, [firebaseUser]);
+
+  const handleAuth = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!firebaseUser || !db) return setErrorMsg('מתחבר למסד הנתונים... אנא המתן');
+
+    if (usernameInput.trim() === '') { setErrorMsg('יש להזין שם משתמש'); return; }
+    if (passwordInput.trim() === '') { setErrorMsg('יש להזין סיסמה'); return; }
+
+    if (authMode === 'register') {
+      if (users.find(u => u.username === usernameInput)) { setErrorMsg('שם המשתמש כבר קיים במערכת'); return; }
+      const isRegisteringAdmin = adminCodeInput === adminRegistrationCode;
+      if (adminCodeInput !== '' && !isRegisteringAdmin) { setErrorMsg('קוד מנהל שגוי'); return; }
+
+      const newUser = { id: Date.now().toString(), username: usernameInput, password: passwordInput, role: isRegisteringAdmin ? 'admin' : 'user' };
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_users', newUser.id), newUser);
+      setCurrentUser(newUser);
+    } else {
+      const user = users.find(u => u.username === usernameInput);
+      if (user) {
+        if (user.password === passwordInput) setCurrentUser(user);
+        else setErrorMsg('סיסמה שגויה.');
+      } else {
+        setErrorMsg('משתמש לא נמצא. אנא הירשם.');
+      }
+    }
+    setUsernameInput(''); setPasswordInput(''); setAdminCodeInput('');
+  };
+
+  // 1. מסך התחברות
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 font-sans text-right" dir="rtl">
+        <div className="bg-slate-800 p-8 rounded-3xl shadow-2xl w-full max-w-md border border-slate-700">
+          <div className="flex justify-center mb-6">
+            <div className="bg-cyan-500 p-4 rounded-full">
+              <Snowflake className="w-10 h-10 text-white" />
+            </div>
+          </div>
+          <h2 className="text-3xl font-black text-center text-white mb-2">
+            {authMode === 'login' ? 'התחברות למערכת' : 'הרשמה למערכת'}
+          </h2>
+          <p className="text-cyan-200 text-center mb-8 font-medium">המקום הגאולתי והמטורף ביותר ברשת!</p>
+          
+          <form onSubmit={handleAuth} className="space-y-4">
+            <div>
+              <div className="relative">
+                <User className="absolute right-3 top-3 w-5 h-5 text-slate-500" />
+                <input 
+                  type="text" value={usernameInput} onChange={(e) => setUsernameInput(e.target.value)}
+                  className="w-full bg-slate-900 text-white border border-slate-700 rounded-xl py-3 pr-10 pl-4 focus:outline-none focus:border-cyan-500 transition-all"
+                  placeholder="שם משתמש..."
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="relative">
+                <Lock className="absolute right-3 top-3 w-5 h-5 text-slate-500" />
+                <input 
+                  type="password" value={passwordInput} onChange={(e) => setPasswordInput(e.target.value)}
+                  className="w-full bg-slate-900 text-white border border-slate-700 rounded-xl py-3 pr-10 pl-4 focus:outline-none focus:border-cyan-500 transition-all"
+                  placeholder="סיסמה..."
+                />
+              </div>
+            </div>
+            
+            {authMode === 'register' && (
+              <div>
+                <div className="relative">
+                  <ShieldAlert className="absolute right-3 top-3 w-5 h-5 text-slate-500" />
+                  <input 
+                    type="password" value={adminCodeInput} onChange={(e) => setAdminCodeInput(e.target.value)}
+                    className="w-full bg-slate-900 text-white border border-slate-700 rounded-xl py-3 pr-10 pl-4 focus:outline-none focus:border-orange-500 transition-all"
+                    placeholder="קוד מנהל ..."
+                  />
+                </div>
+              </div>
+            )}
+
+            {errorMsg && <div className="text-red-400 text-sm bg-red-900/20 p-3 rounded-lg border border-red-900/50">{errorMsg}</div>}
+
+            <button type="submit" className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-3.5 rounded-xl transition-all mt-4">
+              {authMode === 'login' ? 'היכנס עכשיו' : 'צור משתמש חדש'}
+            </button>
+          </form>
+
+          <div className="mt-6 text-center">
+            <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setErrorMsg(''); }} className="text-cyan-400 hover:text-cyan-300 text-sm font-medium transition-colors">
+              {authMode === 'login' ? 'אין לך משתמש? לחץ כאן להרשמה' : 'כבר רשום? לחץ כאן להתחברות'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. מסך זיהוי פנים ותמונת פרופיל (אם חסר למשתמש)
+  if (currentUser && !currentUser.profilePic) {
+    return <ProfileSetup currentUser={currentUser} db={db} appId={appId} onComplete={setCurrentUser} />;
+  }
+
+  // 3. המערכת הראשית
+  return (
+    <div className="min-h-screen bg-slate-950 flex flex-col md:flex-row font-sans text-right text-slate-100" dir="rtl">
+      
+      <aside className="w-full md:w-64 bg-slate-900 border-l border-slate-800 flex flex-col z-20">
+        <div className="p-6 border-b border-slate-800 flex items-center space-x-3 space-x-reverse">
+          <div className="bg-cyan-500 p-2 rounded-xl">
+            <Snowflake className="w-6 h-6 text-white" />
+          </div>
+          <div>
+            <h1 className="text-xl font-black text-white">
+              הצ'אט
+            </h1>
+          </div>
+        </div>
+
+        <div className="p-4 flex-1 space-y-2 overflow-y-auto">
+          <button onClick={() => setActiveTab('chat')} className={`w-full flex items-center space-x-3 space-x-reverse p-3.5 rounded-xl transition-all font-medium ${activeTab === 'chat' ? 'bg-cyan-600/20 text-cyan-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+            <MessageSquare className="w-5 h-5" /><span>צ'אט ומסרים</span>
+          </button>
+          
+          <button onClick={() => setActiveTab('newspaper')} className={`w-full flex items-center space-x-3 space-x-reverse p-3.5 rounded-xl transition-all font-medium ${activeTab === 'newspaper' ? 'bg-yellow-600/20 text-yellow-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+            <Library className="w-5 h-5" /><span>ארכיון העיתונים</span>
+          </button>
+
+          <button onClick={() => setActiveTab('bot')} className={`w-full flex items-center space-x-3 space-x-reverse p-3.5 rounded-xl transition-all font-medium ${activeTab === 'bot' ? 'bg-blue-600/20 text-blue-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+            <Bot className="w-5 h-5" /><span>הבוט הגאולתי והחכם</span>
+          </button>
+          
+          <button onClick={() => setActiveTab('games')} className={`w-full flex items-center space-x-3 space-x-reverse p-3.5 rounded-xl transition-all font-medium ${activeTab === 'games' ? 'bg-purple-600/20 text-purple-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+            <Gamepad2 className="w-5 h-5" /><span>משחקים מטורפים</span>
+          </button>
+
+          {currentUser.role === 'admin' && (
+            <div className="pt-6 mt-4 border-t border-slate-800">
+              <p className="text-[10px] text-orange-500 font-black mb-3 px-3 uppercase">פאנל ניהול</p>
+              
+              <button onClick={() => setActiveTab('usermanagement')} className={`w-full flex items-center space-x-3 space-x-reverse p-3 rounded-xl transition-all mb-1 text-sm ${activeTab === 'usermanagement' ? 'bg-red-900/30 text-red-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+                <Shield className="w-4 h-4" /><span>ניהול מערכת ומשתמשים</span>
+              </button>
+              
+              <button onClick={() => setActiveTab('botsettings')} className={`w-full flex items-center space-x-3 space-x-reverse p-3 rounded-xl transition-all text-sm ${activeTab === 'botsettings' ? 'bg-orange-600/20 text-orange-400' : 'hover:bg-slate-800 text-slate-400'}`}>
+                <Settings className="w-4 h-4" /><span>הגדרות בוט</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 border-t border-slate-800 bg-slate-900">
+          <div className="flex items-center justify-between p-3 bg-slate-950 rounded-2xl border border-slate-800">
+            <div className="flex items-center space-x-3 space-x-reverse">
+              <div className="w-10 h-10 bg-slate-800 rounded-full flex items-center justify-center overflow-hidden border border-slate-700">
+                {currentUser.profilePic ? (
+                  <img src={currentUser.profilePic} alt="me" className="w-full h-full object-cover" />
+                ) : (
+                  <User className="w-5 h-5 text-slate-300" />
+                )}
+              </div>
+              <div>
+                <p className="text-sm font-bold text-white">{currentUser.username}</p>
+                <p className="text-xs text-slate-500 flex items-center mt-0.5">
+                  {currentUser.role === 'admin' ? (
+                    <><ShieldAlert className="w-3 h-3 ml-1 text-orange-500" /> <span className="text-orange-500 font-medium">מנהל מערכת</span></>
+                  ) : 'משתמש רגיל'}
+                </p>
+              </div>
+            </div>
+            <button onClick={() => setCurrentUser(null)} className="p-2.5 hover:bg-red-900/30 rounded-xl text-slate-500 hover:text-red-400 transition-colors" title="התנתק">
+              <LogOut className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="flex-1 flex flex-col h-screen overflow-hidden bg-slate-950 z-10">
+        {activeTab === 'chat' && <ChatSystem currentUser={currentUser} users={users} messages={messages} firebaseUser={firebaseUser} db={db} appId={appId} />}
+        {activeTab === 'newspaper' && <NewspaperSystem currentUser={currentUser} newspaperSettings={newspaperSettings} firebaseUser={firebaseUser} db={db} appId={appId} />}
+        {activeTab === 'bot' && <BotSystem messages={messages} botSettings={botSettings} currentUser={currentUser} firebaseUser={firebaseUser} db={db} appId={appId} />}
+        {activeTab === 'games' && <GamesSystem currentUser={currentUser} games={games} firebaseUser={firebaseUser} db={db} appId={appId} />}
+        {activeTab === 'usermanagement' && currentUser.role === 'admin' && (
+          <SettingsSystem users={users} currentUser={currentUser} messages={messages} firebaseUser={firebaseUser} db={db} appId={appId} />
+        )}
+        {activeTab === 'botsettings' && currentUser.role === 'admin' && (
+          <BotSettingsSystem botSettings={botSettings} firebaseUser={firebaseUser} db={db} appId={appId} />
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת הגדרת תמונת פרופיל / זיהוי פנים
+// ==========================================
+function ProfileSetup({ currentUser, db, appId, onComplete }) {
+  const [image, setImage] = useState(null);
+  const [error, setError] = useState('');
+  const [useCamera, setUseCamera] = useState(false);
+  const videoRef = useRef(null);
+
+  const handleCamera = async () => {
+    setUseCamera(true);
+    setError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      if (videoRef.current) videoRef.current.srcObject = stream;
+    } catch(e) {
+      setError('אין גישה למצלמה (חסימת דפדפן). אנא העלה תמונה מהגלריה.');
+      setUseCamera(false);
+    }
+  };
+
+  const capturePhoto = () => {
+     if(!videoRef.current) return;
+     const canvas = document.createElement('canvas');
+     const size = Math.min(videoRef.current.videoWidth, videoRef.current.videoHeight);
+     canvas.width = 300;
+     canvas.height = 300;
+     const ctx = canvas.getContext('2d');
+     
+     // חיתוך לריבוע
+     const startX = (videoRef.current.videoWidth - size) / 2;
+     const startY = (videoRef.current.videoHeight - size) / 2;
+     
+     ctx.drawImage(videoRef.current, startX, startY, size, size, 0, 0, 300, 300);
+     setImage(canvas.toDataURL('image/jpeg', 0.8)); 
+     
+     videoRef.current.srcObject.getTracks().forEach(t => t.stop());
+     setUseCamera(false);
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    // כיווץ התמונה והפיכתה לריבוע כדי שלא תעמיס על מסד הנתונים
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+         const canvas = document.createElement('canvas');
+         const MAX_SIZE = 300;
+         let width = img.width;
+         let height = img.height;
+         
+         if (width > height) {
+           if (width > MAX_SIZE) { height *= MAX_SIZE / width; width = MAX_SIZE; }
+         } else {
+           if (height > MAX_SIZE) { width *= MAX_SIZE / height; height = MAX_SIZE; }
+         }
+         
+         canvas.width = width;
+         canvas.height = height;
+         const ctx = canvas.getContext('2d');
+         ctx.drawImage(img, 0, 0, width, height);
+         setImage(canvas.toDataURL('image/jpeg', 0.8));
+      };
+      img.src = event.target.result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const saveProfile = async () => {
+    if (!image) return;
+    try {
+       const updatedUser = { ...currentUser, profilePic: image };
+       await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_users', currentUser.id), updatedUser);
+       onComplete(updatedUser);
+    } catch(err) {
+       setError('שגיאה בשמירת התמונה. נסה שוב.');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 font-sans text-right" dir="rtl">
+      <div className="bg-slate-800 p-8 rounded-3xl shadow-2xl w-full max-w-md border border-slate-700 text-center">
+        <h2 className="text-3xl font-black text-white mb-2">זיהוי פנים 📸</h2>
+        <p className="text-slate-400 font-medium mb-6">כדי שכולם ידעו מול מי הם מדברים, עליך להגדיר תמונת פרופיל שתופיע לצד ההודעות שלך.</p>
+
+        {error && <div className="text-red-400 text-sm bg-red-900/20 p-3 rounded-lg border border-red-900/50 mb-4">{error}</div>}
+
+        <div className="flex justify-center mb-6">
+          {useCamera ? (
+            <div className="relative w-48 h-48 rounded-full overflow-hidden border-4 border-cyan-500 shadow-lg">
+              <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover transform -scale-x-100"></video>
+            </div>
+          ) : image ? (
+            <div className="w-48 h-48 rounded-full overflow-hidden border-4 border-cyan-500 shadow-lg">
+              <img src={image} alt="Profile" className="w-full h-full object-cover" />
+            </div>
+          ) : (
+            <div className="w-48 h-48 rounded-full bg-slate-700 border-4 border-slate-600 flex items-center justify-center shadow-inner">
+               <User className="w-20 h-20 text-slate-500" />
+            </div>
+          )}
+        </div>
+
+        {useCamera ? (
+           <button onClick={capturePhoto} className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-3.5 rounded-xl transition-all mb-4 text-lg">
+             📸 צלם אותי עכשיו!
+           </button>
+        ) : (
+           <div className="flex flex-col gap-3">
+             {!image && (
+               <button onClick={handleCamera} className="w-full bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2">
+                 <Camera className="w-5 h-5"/> צלם במצלמת המכשיר
+               </button>
+             )}
+             
+             {!image && (
+               <label className="w-full bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer">
+                 <Upload className="w-5 h-5"/> העלה תמונה מהגלריה
+                 <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+               </label>
+             )}
+
+             {image && (
+               <div className="flex gap-2 mt-2">
+                 <label className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer text-sm">
+                   החלף תמונה
+                   <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+                 </label>
+                 <button onClick={saveProfile} className="flex-1 bg-green-600 hover:bg-green-500 text-white font-black py-3 rounded-xl transition-all text-lg shadow-lg">
+                   היכנס לצ'אט!
+                 </button>
+               </div>
+             )}
+           </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת העיתון
+// ==========================================
+function NewspaperSystem({ currentUser, newspaperSettings, firebaseUser, db, appId }) {
+  const [selectedIssue, setSelectedIssue] = useState(null); 
+  const [isAdding, setIsAdding] = useState(false);
+  const [newUrl, setNewUrl] = useState('');
+  const [newTitle, setNewTitle] = useState('');
+  const [toast, setToast] = useState('');
+
+  const issues = newspaperSettings.issues || [];
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
+
+  const handleAddIssue = async () => {
+    if(!firebaseUser || !db) return;
+    if(!newTitle.trim() || !newUrl.trim()) {
+      showToast('נא למלא גם כותרת וגם קישור.');
+      return;
+    }
+    
+    let finalUrl = newUrl;
+    if (finalUrl.includes('docs.google.com') && finalUrl.includes('/edit')) {
+      finalUrl = finalUrl.replace(/\/edit.*$/, '/preview');
+    }
+
+    const newIssue = { 
+      id: Date.now(), 
+      title: newTitle, 
+      url: finalUrl,
+      timestamp: new Date().toISOString()
+    };
+    
+    const updatedIssues = [newIssue, ...issues];
+
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_newspaper_settings', 'settings'), { issues: updatedIssues });
+    
+    setIsAdding(false);
+    setNewUrl('');
+    setNewTitle('');
+    showToast('העיתון החדש נוסף לארכיון בהצלחה!');
+  };
+
+  const handleDeleteIssue = async (issueId) => {
+    if(!firebaseUser || !db) return;
+    const updatedIssues = issues.filter(issue => issue.id !== issueId);
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_newspaper_settings', 'settings'), { issues: updatedIssues });
+    showToast('הגיליון נמחק מהארכיון.');
+    if (selectedIssue?.id === issueId) {
+      setSelectedIssue(null); 
+    }
+  };
+
+  if (isAdding && currentUser.role === 'admin') {
+    return (
+      <div className="flex flex-col h-full bg-slate-950 relative overflow-y-auto">
+        <div className="bg-slate-900 border-b border-yellow-900/50 p-5 flex items-center justify-between z-10">
+          <div className="flex items-center space-x-4 space-x-reverse">
+            <button onClick={() => setIsAdding(false)} className="bg-slate-800 p-2.5 rounded-full hover:bg-slate-700 text-slate-300 transition-colors">
+              <ChevronRight className="w-6 h-6 rtl:-scale-x-100" />
+            </button>
+            <h2 className="text-2xl font-black text-yellow-400">הוספת עיתון חדש</h2>
+          </div>
+        </div>
+
+        <div className="p-8 max-w-2xl mx-auto w-full mt-10">
+          <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl space-y-6 shadow-xl">
+            <h3 className="text-2xl font-black text-white mb-2">פרטי הגיליון החדש</h3>
+            <p className="text-slate-400 text-sm mb-6">כדי להציג את העיתון מגוגל דוקס, העתק את הקישור שלו לכאן. העיתון יישמר בארכיון יחד עם שאר הגיליונות.</p>
+            
+            <div>
+              <label className="block text-slate-300 font-bold mb-2">כותרת הגיליון</label>
+              <input 
+                type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} 
+                className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-4 focus:outline-none focus:border-yellow-500" 
+                placeholder="למשל: שבט"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-bold mb-2">קישור לעיתון (גוגל דוקס וכו')</label>
+              <input 
+                type="text" value={newUrl} onChange={(e) => setNewUrl(e.target.value)} 
+                className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-4 focus:outline-none focus:border-yellow-500 text-left" dir="ltr"
+                placeholder="https://docs.google.com/document/d/..."
+              />
+            </div>
+
+            <button onClick={handleAddIssue} className="w-full bg-yellow-600 hover:bg-yellow-500 text-white font-black py-4 px-6 rounded-xl text-lg mt-4 flex items-center justify-center gap-2">
+              <Plus className="w-6 h-6" /> שגר את העיתון לאוויר!
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedIssue) {
+    return (
+      <div className="flex flex-col h-full bg-slate-950 relative">
+        <div className="bg-slate-900 border-b border-yellow-900/50 p-4 flex items-center justify-between z-10 shadow-md">
+          <div className="flex items-center space-x-4 space-x-reverse">
+            <button onClick={() => setSelectedIssue(null)} className="bg-slate-800 p-2 rounded-xl hover:bg-slate-700 text-yellow-400 transition-colors flex items-center gap-2 pl-4">
+              <ChevronRight className="w-5 h-5 rtl:-scale-x-100" />
+              <span className="font-bold text-sm">חזור לארכיון</span>
+            </button>
+            <h2 className="text-xl font-black text-white pr-2 border-r border-slate-700">{selectedIssue.title}</h2>
+          </div>
+          
+          {currentUser.role === 'admin' && (
+            <button onClick={() => handleDeleteIssue(selectedIssue.id)} className="bg-red-900/30 hover:bg-red-600 text-red-400 hover:text-white p-2 rounded-lg transition-colors flex items-center gap-2">
+               <Trash2 className="w-4 h-4" /> <span className="text-xs font-bold hidden sm:inline">מחק גיליון זה</span>
+            </button>
+          )}
+        </div>
+        
+        <div className="flex-1 w-full h-full bg-[#f8f9fa]">
+          <iframe 
+            src={selectedIssue.url} 
+            className="w-full h-full border-none"
+            title={selectedIssue.title}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full bg-slate-950 relative overflow-y-auto">
+      <div className="bg-slate-900 border-b border-yellow-900/50 p-6 flex items-center justify-between z-10 sticky top-0 shadow-md">
+        <div className="flex items-center space-x-4 space-x-reverse">
+          <div className="bg-yellow-900/50 p-3 rounded-2xl border border-yellow-700/50">
+            <Library className="w-8 h-8 text-yellow-400" />
+          </div>
+          <div>
+            <h2 className="text-2xl font-black text-yellow-400">ארכיון העיתונים</h2>
+            <p className="text-sm text-yellow-300/70 font-medium">כל הגיליונות שהיו עד היום</p>
+          </div>
+        </div>
+        
+        {currentUser.role === 'admin' && (
+          <button 
+            onClick={() => setIsAdding(true)} 
+            className="bg-yellow-600 hover:bg-yellow-500 text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-lg transition-colors flex items-center gap-2"
+          >
+            <Plus className="w-5 h-5" />
+            <span className="hidden sm:inline">הוסף גיליון חדש</span>
+          </button>
+        )}
+      </div>
+
+      {toast && (
+        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-50 bg-green-600 text-white px-6 py-3 rounded-xl font-bold shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      <div className="p-6 max-w-5xl mx-auto w-full">
+        {issues.length === 0 ? (
+          <div className="flex mt-20 flex-col items-center justify-center text-slate-500">
+            <Library className="w-24 h-24 mb-6 opacity-20" />
+            <p className="text-2xl font-black mb-2">הארכיון כרגע ריק</p>
+            <p className="text-lg">המנהלים עדיין לא העלו שום גיליון למערכת.</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {issues.map((issue) => {
+              const dateObj = new Date(issue.timestamp);
+              const dateStr = dateObj.toLocaleDateString('he-IL');
+              
+              return (
+                <div key={issue.id} className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden hover:border-yellow-600/50 transition-all shadow-lg flex flex-col group">
+                  <div className="h-32 bg-yellow-900/20 relative flex items-center justify-center">
+                    <FileText className="w-16 h-16 text-yellow-500/50 group-hover:scale-110 transition-transform duration-300" />
+                  </div>
+                  
+                  <div className="p-5 flex-1 flex flex-col">
+                    <div className="flex justify-between items-start mb-3">
+                      <h3 className="text-xl font-black text-white leading-tight">{issue.title}</h3>
+                      {currentUser.role === 'admin' && (
+                        <button onClick={() => handleDeleteIssue(issue.id)} className="text-slate-500 hover:text-red-400 p-1 bg-slate-800 rounded-md">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    
+                    <p className="text-xs text-slate-400 font-medium mb-6">פורסם ב: {dateStr}</p>
+                    
+                    <button 
+                      onClick={() => setSelectedIssue(issue)}
+                      className="mt-auto w-full bg-slate-800 hover:bg-yellow-600/20 text-yellow-400 border border-slate-700 hover:border-yellow-600 font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
+                    >
+                       <FileText className="w-4 h-4" /> קרא עכשיו
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת הצגת קבצים גדולים מהענן (Chunking)
+// ==========================================
+function FileAttachment({ fileRef, fileUrl, fileName, fileType, db, appId }) {
+  const [loading, setLoading] = useState(false);
+  const [localData, setLocalData] = useState(fileUrl || null);
+
+  const loadFile = async () => {
+    if (localData || !fileRef) return;
+    setLoading(true);
+    try {
+      let fullData = '';
+      for (let i = 0; i < fileRef.count; i++) {
+        const snap = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_file_chunks', `${fileRef.id}_${i}`));
+        if (snap.exists()) {
+           fullData += snap.data().data;
+        }
+      }
+      setLocalData(fullData);
+    } catch (e) {
+      console.error("שגיאה בטעינת הקובץ", e);
+      alert("שגיאה בטעינת הקובץ");
+    }
+    setLoading(false);
+  };
+
+  const isImage = fileType?.startsWith('image/');
+  const actualName = fileName || fileRef?.name || 'קובץ';
+
+  if (!localData && fileRef) {
+    return (
+      <button onClick={loadFile} disabled={loading} className="mt-2 mb-1 flex items-center gap-3 bg-[#00a884]/20 text-[#53bdeb] p-3 rounded-xl hover:bg-[#00a884]/30 transition w-full max-w-[250px] text-right border border-[#00a884]/30">
+        <Download className={`w-5 h-5 flex-shrink-0 ${loading ? 'animate-bounce' : ''}`} />
+        <div className="flex-1 flex flex-col overflow-hidden">
+           <span className="text-sm font-bold truncate">קובץ גדול לחץ להורדה</span>
+           <span className="text-[11px] text-[#8696a0] truncate">{actualName}</span>
+        </div>
+      </button>
+    );
+  }
+
+  if (localData) {
+    return (
+      <div className="mt-2 mb-1">
+        {isImage ? (
+          <img src={localData} alt="attachment" className="max-w-[200px] sm:max-w-[250px] rounded-lg border border-slate-700/30 cursor-pointer hover:opacity-90 transition-opacity" onClick={() => window.open(localData)} />
+        ) : (
+          <a href={localData} download={actualName} className="flex items-center gap-2 bg-black/20 p-2.5 rounded-lg hover:bg-black/30 transition text-[#e9edef] border border-slate-700/50">
+            <Paperclip className="w-4 h-4 flex-shrink-0 text-cyan-500" />
+            <span className="text-sm truncate max-w-[150px]">{actualName}</span>
+          </a>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+}
+
+// ==========================================
+// קומפוננטת הצ'אט (כוללת תמיכה בקבצים גדולים)
+// ==========================================
+function ChatSystem({ currentUser, users, messages, firebaseUser, db, appId }) {
+  const [chatType, setChatType] = useState('public'); 
+  const [newMessage, setNewMessage] = useState('');
+  const [sendAsAdmin, setSendAsAdmin] = useState(false);
+  const messagesEndRef = useRef(null);
+
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [micError, setMicError] = useState('');
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, chatType]);
+
+  const handleSendMessage = async (e) => {
+    if (e) e.preventDefault();
+    if ((newMessage.trim() === '' && !selectedFile) || !firebaseUser || !db || isUploading || chatType === 'all_private') return;
+
+    setIsUploading(true);
+    let fileRef = null;
+    let fileUrl = null;
+
+    if (selectedFile) {
+        if (selectedFile.data.length < 150000) {
+            fileUrl = selectedFile.data;
+        } else {
+            const fileId = `file_${Date.now()}`;
+            const base64Data = selectedFile.data;
+            const chunkSize = 700000; 
+            const chunksCount = Math.ceil(base64Data.length / chunkSize);
+            
+            try {
+                for(let i=0; i<chunksCount; i++) {
+                    const chunkStr = base64Data.substring(i * chunkSize, (i + 1) * chunkSize);
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_file_chunks', `${fileId}_${i}`), { data: chunkStr });
+                }
+                fileRef = { id: fileId, count: chunksCount, name: selectedFile.name, type: selectedFile.type };
+            } catch (err) {
+                console.error("Upload error", err);
+                setMicError("שגיאה בהעלאת הקובץ. נסה שוב.");
+                setIsUploading(false);
+                return;
+            }
+        }
+    }
+
+    const msgObj = {
+      id: Date.now(), sender: currentUser.username, text: newMessage, timestamp: new Date().toISOString(),
+      type: chatType === 'public' ? 'public' : 'private', targetUserId: chatType !== 'public' ? chatType : null,
+      isAdminMessage: currentUser.role === 'admin' && sendAsAdmin, audioUrl: null,
+      fileUrl: fileUrl,
+      fileRef: fileRef, 
+      fileName: selectedFile ? selectedFile.name : null,
+      fileType: selectedFile ? selectedFile.type : null
+    };
+
+    setNewMessage('');
+    setSendAsAdmin(false);
+    setSelectedFile(null);
+    
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msgObj.id.toString()), msgObj);
+    setIsUploading(false);
+  };
+
+  const handleFileSelect = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    if (file.size > 8 * 1024 * 1024) {
+      setMicError('הקובץ גדול מדי. המערכת תומכת בקבצי ענק של עד 8MB!');
+      setTimeout(() => setMicError(''), 4000);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setSelectedFile({
+        data: reader.result,
+        name: file.name,
+        type: file.type
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const startRecording = async () => {
+    setMicError('');
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("MediaDevices API is not supported in this environment.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaRecorderRef.current = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+
+      mediaRecorderRef.current.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+
+      mediaRecorderRef.current.onstop = async () => {
+        if (audioChunksRef.current.length > 0 && firebaseUser && db) {
+          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+          const reader = new FileReader();
+          reader.readAsDataURL(audioBlob);
+          reader.onloadend = async () => {
+            const base64Audio = reader.result;
+            const msgObj = {
+              id: Date.now(), sender: currentUser.username, text: '', timestamp: new Date().toISOString(),
+              type: chatType === 'public' ? 'public' : 'private', targetUserId: chatType !== 'public' ? chatType : null,
+              isAdminMessage: currentUser.role === 'admin' && sendAsAdmin, audioUrl: base64Audio
+            };
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msgObj.id.toString()), msgObj);
+          };
+        }
+      };
+
+      mediaRecorderRef.current.start();
+      setIsRecording(true);
+    } catch (err) {
+      setMicError("גישת המיקרופון נחסמה על ידי הדפדפן (תכונת אבטחה של חלון התצוגה). הקוד תקין, כדי שיעבוד יש להעלות את האתר לרשת.");
+      setTimeout(() => setMicError(''), 6000);
+      setIsRecording(false);
+    }
+  };
+
+  const stopRecordingAndSend = () => {
+    if (mediaRecorderRef.current && isRecording) {
+      mediaRecorderRef.current.stop();
+      mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+      setIsRecording(false);
+    }
+  };
+
+  const cancelRecording = () => {
+    if (mediaRecorderRef.current && isRecording) {
+      audioChunksRef.current = []; 
+      mediaRecorderRef.current.stop();
+      mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+      setIsRecording(false);
+    }
+  };
+
+  const filteredMessages = messages.filter(msg => {
+    if (chatType === 'public') return msg.type === 'public';
+    if (chatType === 'all_private' && currentUser.role === 'admin') {
+       return msg.type === 'private' || msg.type === 'bot';
+    }
+    const targetUser = users.find(u => u.id === chatType);
+    return msg.type === 'private' && ((msg.sender === currentUser.username && msg.targetUserId === chatType) || (msg.sender === targetUser?.username && msg.targetUserId === currentUser.id));
+  });
+
+  const isTrackerMode = chatType === 'all_private';
+
+  const handleDeleteMessage = async (msgId) => {
+    if (!firebaseUser || !db) return;
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msgId.toString()));
+    } catch (e) {
+      console.error("Error deleting message", e);
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full relative bg-[#0b141a]">
+      {/* רקע וואטסאפ */}
+      <div className="absolute inset-0 opacity-5 pointer-events-none" style={{backgroundImage: 'url("https://w0.peakpx.com/wallpaper/818/148/HD-wallpaper-whatsapp-background-cool-dark-green-new-theme-whatsapp.jpg")', backgroundSize: 'cover', backgroundBlendMode: 'overlay'}}></div>
+
+      {/* הדר וואטסאפ סטייל */}
+      <div className="bg-[#202c33] px-4 py-3 flex items-center justify-between z-10 shadow-sm border-b border-[#313d45]">
+        <div className="flex items-center space-x-3 space-x-reverse">
+          <div className="w-10 h-10 bg-slate-600 rounded-full flex items-center justify-center">
+            {chatType === 'public' ? <Hash className="w-6 h-6 text-white" /> : chatType === 'all_private' ? <ShieldAlert className="w-6 h-6 text-white" /> : <User className="w-6 h-6 text-white" />}
+          </div>
+          <div>
+            <h2 className="text-base font-medium text-[#e9edef] leading-tight">
+              {chatType === 'public' ? 'קבוצה כללית' : chatType === 'all_private' ? 'מעקב הודעות פרטיות' : users.find(u=>u.id===chatType)?.username}
+            </h2>
+            <p className="text-xs text-[#8696a0]">
+              {chatType === 'public' ? `${users.length} משתתפים` : chatType === 'all_private' ? 'מצב צפייה ומחיקה בלבד' : 'מחובר/ת עכשיו'}
+            </p>
+          </div>
+        </div>
+        
+        <div className="flex items-center space-x-3 space-x-reverse">
+          <select value={chatType} onChange={(e) => setChatType(e.target.value)} className="bg-[#2a3942] text-[#e9edef] border-none rounded-lg px-3 py-1.5 focus:outline-none text-sm">
+            <option value="public">כללי</option>
+            {currentUser.role === 'admin' && (
+               <option value="all_private">👀 מעקב פרטי (הכל)</option>
+            )}
+            <optgroup label="פרטי">
+              {users.filter(u => u.id !== currentUser.id).map(u => (<option key={u.id} value={u.id}>{u.username}</option>))}
+            </optgroup>
+          </select>
+        </div>
+      </div>
+
+      {/* אזור ההודעות */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 z-10 custom-scrollbar">
+        {filteredMessages.length === 0 ? (
+          <div className="flex justify-center mt-10">
+            <div className="bg-[#182229] text-[#8696a0] text-xs px-4 py-2 rounded-lg text-center shadow-sm">
+              אין הודעות עדיין. שלח הודעה או הקלטה כדי להתחיל!
+            </div>
+          </div>
+        ) : (
+          filteredMessages.map((msg) => {
+            const isMe = msg.sender === currentUser.username;
+            const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            
+            const senderInfo = users.find(u => u.username === msg.sender);
+            
+            return (
+              <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'} items-end gap-2`}>
+                
+                {/* כפתור מחיקה להודעות של אחרים (מנהלים בלבד) */}
+                {currentUser.role === 'admin' && !isMe && (
+                   <button onClick={() => handleDeleteMessage(msg.id)} className="text-slate-500 hover:text-red-500 p-2 rounded-full transition-colors flex-shrink-0 bg-[#202c33]/80 border border-[#313d45]" title="מחק הודעה">
+                     <Trash2 className="w-5 h-5" />
+                   </button>
+                )}
+
+                {/* תמונת פרופיל לצד ההודעה (אם זה לא אני) */}
+                {!isMe && (
+                   <div className="w-8 h-8 rounded-full bg-slate-700 flex-shrink-0 overflow-hidden border border-slate-600 mb-1">
+                      {msg.type === 'bot' && msg.isBot ? (
+                         <Bot className="w-full h-full p-1.5 text-blue-400" />
+                      ) : senderInfo?.profilePic ? (
+                         <img src={senderInfo.profilePic} className="w-full h-full object-cover"/> 
+                      ) : (
+                         <User className="w-full h-full p-1.5 text-slate-400"/>
+                      )}
+                   </div>
+                )}
+
+                <div className={`relative max-w-[75%] px-3 py-1.5 shadow-sm text-[15px] leading-relaxed break-words
+                  ${msg.isAdminMessage 
+                    ? 'bg-red-900/80 text-white rounded-xl border border-red-500/30' 
+                    : isMe 
+                      ? 'bg-[#005c4b] text-[#e9edef] rounded-lg rounded-br-none' 
+                      : 'bg-[#202c33] text-[#e9edef] rounded-lg rounded-bl-none'  
+                  }
+                `}>
+                  {/* כותרת הודעה במעקב */}
+                  {(!isMe || isTrackerMode) && !msg.isAdminMessage && (
+                    <div className="text-[13px] font-bold text-[#53bdeb] mb-0.5">
+                      {msg.sender}
+                      {isTrackerMode && (
+                         <span className="text-orange-400 ml-1 text-[11px]">
+                           ➔ {
+                             msg.type === 'bot' 
+                             ? (msg.isBot ? users.find(u => u.id === msg.userId)?.username : 'בוט הקור') 
+                             : (users.find(u => u.id === msg.targetUserId)?.username || 'משתמש לא ידוע')
+                           }
+                         </span>
+                      )}
+                    </div>
+                  )}
+                  {msg.isAdminMessage && (
+                    <div className="text-[12px] font-bold text-red-300 flex items-center gap-1 mb-1"><ShieldAlert className="w-3 h-3"/> הכרזת הנהלה מטעם {msg.sender}</div>
+                  )}
+
+                  {msg.text && <p className="mb-1">{msg.text}</p>}
+                  
+                  <FileAttachment fileRef={msg.fileRef} fileUrl={msg.fileUrl} fileName={msg.fileName} fileType={msg.fileType} db={db} appId={appId} />
+
+                  {/* הצגת תמונות גם מבוט בתוך המעקב */}
+                  {msg.imageUrl && (
+                    <div className="mt-2 mb-1">
+                      <img src={msg.imageUrl} alt="attachment" className="max-w-[200px] sm:max-w-[250px] rounded-lg border border-slate-700/30" />
+                    </div>
+                  )}
+
+                  {msg.audioUrl && (
+                    <div className="mt-1 mb-1">
+                      <audio controls src={msg.audioUrl} className="h-10 w-48 sm:w-64 outline-none" />
+                    </div>
+                  )}
+
+                  <div className={`text-[11px] flex items-center gap-1 float-left ml-3 mt-1 
+                    ${msg.isAdminMessage ? 'text-red-200/70' : 'text-[#8696a0]'}`}>
+                    <span>{timeStr}</span>
+                    {isMe && <CheckCheck className="w-4 h-4 text-[#53bdeb]" />}
+                  </div>
+                  <div className="clear-both"></div>
+                </div>
+
+                {isMe && (
+                   <div className="w-8 h-8 rounded-full bg-slate-700 flex-shrink-0 overflow-hidden border border-[#00a884] mb-1">
+                      {currentUser?.profilePic ? <img src={currentUser.profilePic} className="w-full h-full object-cover"/> : <User className="w-full h-full p-1.5 text-slate-400"/>}
+                   </div>
+                )}
+
+                {currentUser.role === 'admin' && isMe && (
+                   <button onClick={() => handleDeleteMessage(msg.id)} className="text-slate-500 hover:text-red-500 p-2 rounded-full transition-colors flex-shrink-0 bg-[#202c33]/80 border border-[#313d45]" title="מחק הודעה">
+                     <Trash2 className="w-5 h-5" />
+                   </button>
+                )}
+              </div>
+            );
+          })
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* אזור הקלדה והקלטה */}
+      {!isTrackerMode ? (
+      <div className="bg-[#202c33] px-3 py-3 z-10 flex flex-col gap-2 relative">
+        {micError && (
+          <div className="absolute bottom-full left-4 right-4 mb-3 bg-red-600/90 text-white text-sm px-4 py-2.5 rounded-xl text-center shadow-lg border border-red-500 font-medium">
+            {micError}
+          </div>
+        )}
+
+        {currentUser.role === 'admin' && (
+          <div className="flex items-center px-2">
+            <label className="flex items-center cursor-pointer space-x-2 space-x-reverse text-xs text-red-400 font-bold bg-red-950/40 px-3 py-1 rounded-full border border-red-900/50">
+              <input type="checkbox" checked={sendAsAdmin} onChange={(e) => setSendAsAdmin(e.target.checked)} className="rounded border-red-500 text-red-500 bg-slate-900 w-3 h-3" />
+              <span>שלח כהודעת מנהל רשמית</span>
+            </label>
+          </div>
+        )}
+
+        <div className="flex items-end gap-2 w-full">
+          <div className={`flex-1 rounded-3xl flex flex-col px-2 min-h-[44px] transition-colors ${isUploading ? 'bg-[#00a884]/20 border border-[#00a884]/50' : 'bg-[#2a3942]'}`}>
+            
+            {isUploading ? (
+               <div className="flex-1 flex items-center justify-center px-4 py-3 w-full animate-pulse text-[#00a884] font-bold text-sm">
+                  מעלה את הקובץ לענן, נא להמתין...
+               </div>
+            ) : (
+               <>
+                  {selectedFile && (
+                     <div className="px-3 pt-3 pb-1 flex items-center justify-between border-b border-slate-700/50 mb-1">
+                        <div className="flex items-center gap-2 text-sm text-cyan-400">
+                           <Paperclip className="w-4 h-4" />
+                           <span className="truncate max-w-[150px]">{selectedFile.name}</span>
+                        </div>
+                        <button onClick={() => setSelectedFile(null)} className="text-slate-400 hover:text-red-400 p-1"><X className="w-4 h-4"/></button>
+                     </div>
+                  )}
+                  <div className="flex items-center w-full">
+                     {isRecording ? (
+                        <div className="flex-1 flex items-center justify-between px-4 py-2 w-full animate-pulse">
+                           <div className="flex items-center gap-2 text-red-500 font-medium">
+                              <div className="w-2.5 h-2.5 bg-red-500 rounded-full animate-ping"></div>
+                              מקליט הודעה קולית...
+                           </div>
+                           <button type="button" onClick={cancelRecording} className="text-[#8696a0] hover:text-red-400 p-2">
+                              <Trash2 className="w-5 h-5" />
+                           </button>
+                        </div>
+                     ) : (
+                        <>
+                           <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" />
+                           <button onClick={() => fileInputRef.current?.click()} className="text-[#8696a0] p-2 hover:text-[#d1d7db] transition-colors">
+                              <Paperclip className="w-6 h-6" />
+                           </button>
+                           <textarea 
+                              rows="1" value={newMessage} onChange={(e) => setNewMessage(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(); } }}
+                              className="flex-1 bg-transparent text-[#e9edef] py-2.5 px-2 focus:outline-none resize-none max-h-32 text-[15px]"
+                              placeholder="הקלד הודעה..."
+                           />
+                        </>
+                     )}
+                  </div>
+               </>
+            )}
+          </div>
+
+          <div className="flex-shrink-0 mb-1">
+            {isUploading ? (
+               <button disabled className="bg-slate-700 text-slate-400 p-3 rounded-full flex items-center justify-center w-[48px] h-[48px] cursor-wait">
+                  <div className="w-5 h-5 border-2 border-slate-400 border-t-transparent rounded-full animate-spin"></div>
+               </button>
+            ) : newMessage.trim() !== '' || selectedFile ? (
+              <button onClick={handleSendMessage} className="bg-[#00a884] text-white p-3 rounded-full hover:bg-[#008f6f] transition-colors shadow-md flex items-center justify-center w-[48px] h-[48px]">
+                <Send className="w-5 h-5 rtl:rotate-180 ml-1" />
+              </button>
+            ) : isRecording ? (
+              <button onClick={stopRecordingAndSend} className="bg-red-500 text-white p-3 rounded-full hover:bg-red-600 transition-colors shadow-md flex items-center justify-center w-[48px] h-[48px] animate-bounce">
+                <Send className="w-5 h-5 rtl:rotate-180 ml-1" />
+              </button>
+            ) : (
+              <button onClick={startRecording} className="bg-[#00a884] text-white p-3 rounded-full hover:bg-[#008f6f] transition-colors shadow-md flex items-center justify-center w-[48px] h-[48px]">
+                <Mic className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+      ) : (
+        <div className="bg-[#202c33] px-3 py-4 z-10 text-center text-orange-400 font-bold text-sm border-t border-[#313d45]">
+          אתה נמצא במצב מעקב (מנהל). מכאן תוכל לקרוא ולמחוק כל הודעה פרטית במערכת, כולל שיחות עם בוט ה-AI!
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת בוט
+// ==========================================
+function BotSystem({ messages, botSettings, currentUser, firebaseUser, db, appId }) {
+  const [inputText, setInputText] = useState('');
+  const [isTyping, setIsTyping] = useState(false);
+  const [selectedImage, setSelectedImage] = useState(null);
+  const fileInputRef = useRef(null);
+  const messagesEndRef = useRef(null);
+
+  const userBotMsgs = messages.filter(m => m.type === 'bot' && m.userId === currentUser.id);
+
+  const displayMessages = [
+    { id: 'b1', sender: 'בוט הקור', text: botSettings.greeting || INITIAL_BOT_SETTINGS.greeting, isBot: true },
+    ...userBotMsgs
+  ];
+
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [displayMessages, isTyping]);
+
+  const handleImageSelect = (e) => {
+    const file = e.target.files[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    
+    if (file.size > 5 * 1024 * 1024) {
+       return alert('התמונה גדולה מדי. המערכת החכמה תומכת בתמונות של עד 5MB.');
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setSelectedImage({
+        data: reader.result,
+        mimeType: file.type
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSend = async (e) => {
+    e.preventDefault();
+    if ((!inputText.trim() && !selectedImage) || !firebaseUser || !db) return;
+
+    const currentImage = selectedImage;
+    
+    const userMsgObj = { 
+      id: Date.now(), 
+      sender: currentUser.username, 
+      userId: currentUser.id, 
+      text: inputText, 
+      isBot: false, 
+      imageUrl: currentImage?.data || null,
+      type: 'bot',
+      timestamp: new Date().toISOString()
+    };
+    
+    setInputText('');
+    setSelectedImage(null);
+    setIsTyping(true);
+
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', userMsgObj.id.toString()), userMsgObj);
+
+    const responseText = await fetchGeminiResponse(userMsgObj.text || 'תאר לי מה יש בתמונה', botSettings.systemPrompt || INITIAL_BOT_SETTINGS.systemPrompt, currentImage);
+    
+    const botReplyObj = { 
+      id: Date.now() + 1, 
+      sender: 'בוט הקור', 
+      userId: currentUser.id, 
+      text: responseText, 
+      isBot: true, 
+      type: 'bot',
+      timestamp: new Date().toISOString()
+    };
+    
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', botReplyObj.id.toString()), botReplyObj);
+    setIsTyping(false);
+  };
+
+  const handleDeleteBotMessage = async (msgId) => {
+    if (msgId === 'b1' || !firebaseUser || !db) return; 
+    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msgId.toString()));
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-slate-950">
+      <div className="bg-slate-900 border-b border-blue-900 p-5 flex items-center space-x-4 space-x-reverse z-10">
+        <div className="bg-blue-900 p-3 rounded-2xl border border-blue-700">
+          <Bot className="w-8 h-8 text-blue-400" />
+        </div>
+        <div>
+          <h2 className="text-2xl font-black text-blue-400">הבוט החכם</h2>
+          <p className="text-sm text-blue-300 font-medium">יודע הכל על חורף ומפענח תמונות</p>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8 space-y-6">
+        {displayMessages.map((msg) => (
+          <div key={msg.id} className={`flex ${msg.isBot ? 'justify-start' : 'justify-end'} items-end gap-2`}>
+            
+            {!msg.isBot && currentUser.role === 'admin' && (
+               <button onClick={() => handleDeleteBotMessage(msg.id)} className="text-slate-500 hover:text-red-400 p-2 rounded-full transition-colors flex-shrink-0 bg-slate-800 border border-slate-700 mb-1" title="מחק הודעה">
+                 <Trash2 className="w-5 h-5" />
+               </button>
+            )}
+
+            {msg.isBot && (
+              <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mb-1 border border-blue-400">
+                <Bot className="w-6 h-6 text-white" />
+              </div>
+            )}
+
+            <div className={`rounded-3xl px-6 py-4 shadow-lg text-[15px] leading-relaxed max-w-[75%]
+              ${msg.isBot 
+                ? 'bg-slate-800 text-blue-50 rounded-br-sm border border-blue-900' 
+                : 'bg-blue-600 text-white rounded-bl-sm'
+              }
+            `}>
+              {msg.imageUrl && (
+                <img src={msg.imageUrl} alt="user image" className="max-w-[200px] rounded-lg mb-2 border border-white/20" />
+              )}
+              {msg.text}
+            </div>
+
+            {!msg.isBot && (
+               <div className="w-10 h-10 rounded-full bg-slate-700 flex-shrink-0 overflow-hidden border border-blue-400 mb-1">
+                  {currentUser?.profilePic ? <img src={currentUser.profilePic} className="w-full h-full object-cover"/> : <User className="w-full h-full p-2 text-slate-400"/>}
+               </div>
+            )}
+
+            {msg.isBot && msg.id !== 'b1' && currentUser.role === 'admin' && (
+               <button onClick={() => handleDeleteBotMessage(msg.id)} className="text-slate-500 hover:text-red-400 p-2 rounded-full transition-colors flex-shrink-0 bg-slate-800 border border-slate-700 mb-1" title="מחק הודעה">
+                 <Trash2 className="w-5 h-5" />
+               </button>
+            )}
+          </div>
+        ))}
+        
+        {isTyping && (
+          <div className="flex justify-start">
+            <div className="flex items-end gap-3">
+              <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mb-1 border border-blue-400">
+                <Snowflake className="w-5 h-5 text-white" />
+              </div>
+              <div className="bg-slate-800 rounded-3xl rounded-br-sm px-6 py-5 border border-blue-900">
+                <div className="flex space-x-1.5 space-x-reverse">
+                  <div className="w-2.5 h-2.5 bg-blue-400 rounded-full animate-bounce"></div>
+                  <div className="w-2.5 h-2.5 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
+                  <div className="w-2.5 h-2.5 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '0.4s' }}></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      <div className="p-4 bg-slate-900 border-t border-blue-900">
+        <form onSubmit={handleSend} className="flex flex-col gap-2 max-w-5xl mx-auto">
+          {selectedImage && (
+             <div className="bg-slate-800 self-start p-2 rounded-xl flex items-center gap-2 border border-slate-700">
+                <img src={selectedImage.data} alt="preview" className="w-10 h-10 object-cover rounded-md" />
+                <button type="button" onClick={() => setSelectedImage(null)} className="text-red-400 hover:text-red-300 p-1"><X className="w-4 h-4"/></button>
+             </div>
+          )}
+          <div className="flex items-center gap-3 w-full">
+            <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageSelect} className="hidden" />
+            <button type="button" onClick={() => fileInputRef.current?.click()} className="bg-slate-800 hover:bg-slate-700 text-blue-400 p-4 rounded-full transition-all flex-shrink-0">
+              <Paperclip className="w-6 h-6" />
+            </button>
+            <input 
+              type="text" value={inputText} onChange={(e) => setInputText(e.target.value)}
+              className="flex-1 bg-slate-800 text-white border border-slate-700 rounded-full py-4 px-6 focus:outline-none focus:border-blue-500 transition-all text-[15px]"
+              placeholder={selectedImage ? "הוסף שאלה או הקשר לתמונה..." : "שאל את הבוט משהו..."}
+            />
+            <button type="submit" disabled={(!inputText.trim() && !selectedImage) || isTyping} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white p-4 rounded-full transition-all flex-shrink-0">
+              <Send className="w-6 h-6 rtl:rotate-180" />
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת משחקים מטורפים
+// ==========================================
+function GamesSystem({ currentUser, games, firebaseUser, db, appId }) {
+  const [activeGame, setActiveGame] = useState('hub');
+  const [isAdding, setIsAdding] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newEmoji, setNewEmoji] = useState('🎮');
+  const [newCode, setNewCode] = useState('');
+
+  const handleDeleteGame = async (e, gameId) => {
+    e.stopPropagation();
+    if (!firebaseUser || !db) return;
+    const updatedGames = games.filter(g => g.id !== gameId);
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_custom_games', 'settings'), { games: updatedGames });
+  };
+
+  const handleResetGames = async () => {
+     if (!firebaseUser || !db) return;
+     if (window.confirm('האם אתה בטוח שברצונך לאפס את רשימת המשחקים? כל המשחקים המותאמים אישית יימחקו והמשחקים המובנים יחזרו.')) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_custom_games', 'settings'), { games: DEFAULT_GAMES_LIST });
+     }
+  };
+
+  const handleAddGame = async () => {
+    if (!newTitle.trim() || !newCode.trim()) {
+      alert('חובה להזין כותרת וקוד משחק!');
+      return;
+    }
+    const newGame = { 
+      id: 'cg_' + Date.now(), 
+      title: newTitle, 
+      description: newDesc, 
+      emoji: newEmoji, 
+      code: newCode,
+      type: 'custom'
+    };
+    
+    const updatedGames = [...games, newGame];
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_custom_games', 'settings'), { games: updatedGames });
+    setIsAdding(false); setNewTitle(''); setNewDesc(''); setNewCode(''); setNewEmoji('🎮');
+  };
+
+  if (isAdding && currentUser.role === 'admin') {
+    return (
+      <div className="flex-1 flex flex-col p-8 overflow-y-auto relative bg-slate-950">
+        <div className="max-w-3xl mx-auto w-full bg-slate-900 border border-slate-800 p-8 rounded-3xl space-y-6 mt-10">
+          <div className="flex justify-between items-center mb-4">
+            <h3 className="text-3xl font-black text-white">הוספת משחק מקוד (HTML)</h3>
+            <button onClick={() => setIsAdding(false)} className="bg-slate-800 hover:bg-slate-700 text-white p-2 rounded-full">
+              <X className="w-6 h-6" />
+            </button>
+          </div>
+          
+          <p className="text-slate-400 text-sm">הדבק כאן קוד HTML/JS של משחק שמצאת ברשת (למשל מ-CodePen, W3Schools או משחק שכתבת בעצמך) והוא ישתלב במערכת.</p>
+          
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-slate-300 font-bold mb-2">כותרת המשחק</label>
+              <input type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-3 focus:border-cyan-500 focus:outline-none" placeholder="למשל: פאקמן" />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-bold mb-2">אייקון (אימוג'י)</label>
+              <input type="text" value={newEmoji} onChange={(e) => setNewEmoji(e.target.value)} className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-3 focus:border-cyan-500 focus:outline-none" placeholder="👾" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-bold mb-2">תיאור קצר (יופיע בכרטיסיה)</label>
+            <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-3 focus:border-cyan-500 focus:outline-none" placeholder="תיאור המשחק שיגרום לכולם לרצות לשחק בו..." />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-bold mb-2 flex items-center gap-2"><Code className="w-5 h-5"/> קוד ה-HTML של המשחק</label>
+            <textarea rows="10" value={newCode} onChange={(e) => setNewCode(e.target.value)} className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-4 focus:border-cyan-500 focus:outline-none text-left" dir="ltr" placeholder="<html>...</html>" />
+          </div>
+
+          <button onClick={handleAddGame} className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-black py-4 px-6 rounded-xl text-lg mt-4 shadow-lg">
+            שמור והוסף למרכז המשחקים!
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // --- ניתוב למשחקים מובנים או מותאמים אישית ---
+  if (activeGame !== 'hub') {
+    const gameToRun = games.find(g => g.id === activeGame);
+    if (gameToRun) {
+      if (gameToRun.type === 'builtin') {
+         if (activeGame === 'tictactoe') return <TicTacToe onBack={() => setActiveGame('hub')} />;
+         if (activeGame === 'memory') return <MemoryGame onBack={() => setActiveGame('hub')} />;
+         if (activeGame === 'rps') return <RPSGame onBack={() => setActiveGame('hub')} />;
+         if (activeGame === 'coldvshot') return <ColdVsHotGame onBack={() => setActiveGame('hub')} />;
+      } else {
+        return (
+          <div className="flex-1 flex flex-col h-full relative bg-slate-950">
+            <div className="bg-slate-900 border-b border-slate-800 p-4 flex items-center justify-between z-10 shadow-md">
+              <h2 className="text-xl font-black text-white flex items-center gap-2">
+                <span className="text-2xl">{gameToRun.emoji}</span> {gameToRun.title}
+              </h2>
+              <button onClick={() => setActiveGame('hub')} className="bg-slate-800 px-4 py-2 rounded-xl hover:bg-slate-700 text-white transition-colors font-bold text-sm">
+                חזור למרכז
+              </button>
+            </div>
+            <iframe srcDoc={gameToRun.code} className="w-full flex-1 border-none bg-white" sandbox="allow-scripts allow-same-origin allow-pointer-lock" title={gameToRun.title} />
+          </div>
+        );
+      }
+    } else {
+      setActiveGame('hub');
+    }
+  }
+
+  return (
+    <div className="flex-1 flex flex-col p-8 overflow-y-auto relative bg-slate-950">
+      <div className="text-center mb-12 mt-8 relative z-10">
+        <h2 className="text-5xl sm:text-7xl font-black text-white mb-4">
+          מרכז המשחקים
+        </h2>
+        <p className="text-slate-300 text-xl font-medium">בחר משחק מטורף להעביר איתו את הזמן בכיף</p>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 max-w-7xl mx-auto w-full relative z-10">
+        {games.map((game) => (
+          <button key={game.id} onClick={() => setActiveGame(game.id)} className={`bg-slate-900 border border-slate-700 p-8 rounded-3xl transition-all text-center relative group ${game.type === 'custom' ? 'hover:border-green-500' : 'hover:border-cyan-500'}`}>
+            {currentUser.role === 'admin' && (
+              <div 
+                 onClick={(e) => handleDeleteGame(e, game.id)} 
+                 className="absolute top-4 right-4 bg-red-900/80 p-2 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-600 transition-all text-white z-20"
+                 title="מחק משחק לצמיתות"
+              >
+                <Trash2 className="w-4 h-4" />
+              </div>
+            )}
+            <div className="text-6xl mb-6 flex justify-center">{game.emoji}</div>
+            <h3 className="text-2xl font-black text-white mb-3">{game.title}</h3>
+            <p className="text-slate-400 font-medium">{game.description}</p>
+          </button>
+        ))}
+
+        {/* --- כפתור הוספת משחק מותאם (למנהלים בלבד) --- */}
+        {currentUser.role === 'admin' && (
+           <button onClick={() => setIsAdding(true)} className="bg-slate-900/50 border-2 border-dashed border-slate-700 hover:border-cyan-500 p-8 rounded-3xl transition-all text-center flex flex-col items-center justify-center min-h-[250px]">
+             <div className="bg-slate-800 p-4 rounded-full mb-4">
+                <Plus className="w-8 h-8 text-cyan-400" />
+             </div>
+             <h3 className="text-xl font-black text-white">הוסף משחק מקוד</h3>
+             <p className="text-slate-500 font-medium mt-2 text-sm">הדבק קוד HTML של משחק רשת חדש</p>
+           </button>
+        )}
+      </div>
+
+      {currentUser.role === 'admin' && (
+        <div className="mt-16 flex justify-center">
+           <button onClick={handleResetGames} className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-400 py-3 px-6 rounded-xl text-sm font-bold border border-slate-700 transition-all">
+              <RefreshCcw className="w-4 h-4" /> איפוס למשחקי ברירת מחדל (כולל שיחזור מחוקים)
+           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// משחק חדש: מלחמת טמפרטורה
+function ColdVsHotGame({ onBack }) {
+  const [temperature, setTemperature] = useState(20);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [gameOver, setGameOver] = useState(false);
+  const [win, setWin] = useState(false);
+
+  useEffect(() => {
+    let interval;
+    if (isPlaying && !gameOver) {
+      interval = setInterval(() => {
+        setTemperature(t => {
+          const newTemp = t + 2 + (t / 50); 
+          if (newTemp >= 100) {
+            setGameOver(true); setWin(false); setIsPlaying(false);
+            return 100;
+          }
+          return newTemp;
+        });
+      }, 100); 
+    }
+    return () => clearInterval(interval);
+  }, [isPlaying, gameOver]);
+
+  const handleFreezeClick = () => {
+    if (!isPlaying || gameOver) return;
+    setTemperature(t => {
+      const newTemp = t - 8;
+      if (newTemp <= -100) {
+        setGameOver(true); setWin(true); setIsPlaying(false);
+        return -100;
+      }
+      return newTemp;
+    });
+  };
+
+  const startGame = () => {
+    setTemperature(0); setGameOver(false); setWin(false); setIsPlaying(true);
+  };
+
+  const getBgColor = () => {
+    if (temperature > 0) {
+      const intensity = Math.min(temperature, 100) / 100;
+      return `rgba(239, 68, 68, ${intensity * 0.8})`; 
+    } else {
+      const intensity = Math.min(Math.abs(temperature), 100) / 100;
+      return `rgba(59, 130, 246, ${intensity * 0.8})`; 
+    }
+  };
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-8 overflow-hidden relative transition-colors duration-100" style={{ backgroundColor: getBgColor() }}>
+      <button onClick={onBack} className="absolute top-6 right-6 text-white px-5 py-2.5 bg-black rounded-xl font-bold z-50">חזור למרכז</button>
+      
+      <div className={`text-center z-10 transition-transform ${gameOver && !win ? 'shake-animation' : ''}`}>
+        <h2 className="text-5xl font-black text-white mb-2 flex justify-center gap-3">
+          <Flame className="w-12 h-12 text-orange-400" />
+          מלחמת טמפרטורה
+          <ThermometerSnowflake className="w-12 h-12 text-cyan-300" />
+        </h2>
+        <p className="text-white text-xl font-bold mb-8">המערכת מחממת את המסך. לחץ על "הקפא" כמה שיותר מהר כדי להגיע למינוס 100!</p>
+
+        <div className="bg-black p-8 rounded-3xl border border-white max-w-md mx-auto w-full">
+          
+          <div className="mb-8">
+            <div className="text-7xl font-black text-white mb-4 font-mono">
+              {Math.round(temperature)}°C
+            </div>
+            <div className="w-full h-8 bg-slate-800 rounded-full overflow-hidden border border-white relative">
+              <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white z-10"></div>
+              <div 
+                className={`h-full transition-all duration-75 ${temperature > 0 ? 'bg-red-600' : 'bg-blue-600'}`}
+                style={{ 
+                  width: `${Math.abs(temperature)}%`, 
+                  marginLeft: temperature > 0 ? '50%' : `${50 - Math.abs(temperature)}%`,
+                  float: temperature > 0 ? 'left' : 'none'
+                }}
+              ></div>
+            </div>
+            <div className="flex justify-between text-white text-xs font-bold mt-2 px-2">
+              <span>-100° (ניצחון)</span>
+              <span>100° (הפסד)</span>
+            </div>
+          </div>
+
+          {!isPlaying && !gameOver ? (
+            <button onClick={startGame} className="w-full py-4 text-2xl font-black bg-white text-black rounded-2xl">
+              התחל משחק מטורף!
+            </button>
+          ) : gameOver ? (
+            <div className="space-y-4">
+              <div className={`text-3xl font-black ${win ? 'text-cyan-300' : 'text-red-400'}`}>
+                {win ? '🥶 הקפאת את המערכת! ניצחון מוחץ!' : '🔥 נשרפת! המערכת ניצחה!'}
+              </div>
+              <button onClick={startGame} className="w-full py-3 text-xl font-bold bg-white text-black rounded-xl mt-4">
+                שחק שוב
+              </button>
+            </div>
+          ) : (
+            <button onClick={handleFreezeClick} className="w-full py-8 text-4xl font-black bg-cyan-600 text-white rounded-3xl">
+              הקפא!! ❄️
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// שאר המשחקים
+function TicTacToe({ onBack }) {
+  const [board, setBoard] = useState(Array(9).fill(null));
+  const [xIsNext, setXIsNext] = useState(true);
+  
+  const calculateWinner = (squares) => {
+    const lines = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+    for (let i = 0; i < lines.length; i++) {
+      const [a, b, c] = lines[i];
+      if (squares[a] && squares[a] === squares[b] && squares[a] === squares[c]) return { winner: squares[a], line: lines[i] };
+    }
+    return null;
+  };
+
+  const winInfo = calculateWinner(board);
+  const winner = winInfo?.winner;
+  const winningLine = winInfo?.line || [];
+  const isDraw = !winner && board.every(square => square !== null);
+
+  const handleClick = (i) => {
+    if (board[i] || winner) return;
+    const newBoard = [...board];
+    newBoard[i] = xIsNext ? 'X' : 'O';
+    setBoard(newBoard);
+    setXIsNext(!xIsNext);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-8 overflow-y-auto relative z-10 bg-slate-950">
+      <button onClick={onBack} className="absolute top-6 right-6 text-slate-400 hover:text-white px-5 py-2.5 bg-slate-800 rounded-xl font-bold">חזור למרכז</button>
+      <div className="text-center mb-8 mt-12 sm:mt-0">
+        <h2 className="text-5xl font-black text-cyan-400 mb-2">איקס עיגול</h2>
+      </div>
+
+      <div className="mb-6 h-12 flex items-center justify-center">
+        {winner ? (
+          <div className="text-3xl font-black text-green-400 bg-green-900 px-8 py-3 rounded-full">המנצח הוא: {winner}!</div>
+        ) : isDraw ? (
+          <div className="text-3xl font-black text-yellow-400 bg-yellow-900 px-8 py-3 rounded-full">תיקו! משחק צמוד.</div>
+        ) : (
+          <div className="text-2xl font-bold text-slate-200 bg-slate-800 px-8 py-3 rounded-full">
+            תור עכשיו: <span className={xIsNext ? 'text-cyan-400 text-3xl' : 'text-purple-400 text-3xl'}>{xIsNext ? 'X' : 'O'}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-3 gap-4 bg-slate-800 p-6 rounded-3xl">
+        {board.map((square, i) => {
+          const isWinningSquare = winningLine.includes(i);
+          return (
+            <button key={i} onClick={() => handleClick(i)}
+              className={`w-24 h-24 sm:w-32 sm:h-32 bg-slate-900 rounded-2xl flex items-center justify-center text-6xl sm:text-8xl font-black
+                ${isWinningSquare ? 'border-4 border-green-400' : 'border border-slate-700'}
+              `}
+            >
+              <span className={`${square === 'X' ? 'text-cyan-400' : ''} ${square === 'O' ? 'text-purple-400' : ''}`}>
+                {square}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => { setBoard(Array(9).fill(null)); setXIsNext(true); }} className="mt-12 bg-slate-800 text-white font-bold py-4 px-10 rounded-full border border-slate-600 text-xl">התחל משחק חדש</button>
+    </div>
+  );
+}
+
+function MemoryGame({ onBack }) {
+  const emojis = ['⛄','⛄','❄️','❄️','🐧','🐧','🎿','🎿','🏔️','🏔️','☕','☕','🧊','🧊','🧣','🧣'];
+  const [cards, setCards] = useState([]);
+  const [flipped, setFlipped] = useState([]);
+  const [solved, setSolved] = useState([]);
+  const [moves, setMoves] = useState(0);
+
+  useEffect(() => { setCards(emojis.sort(() => Math.random() - 0.5)); }, []);
+
+  const handleCardClick = (index) => {
+    if (flipped.length === 2 || flipped.includes(index) || solved.includes(index)) return;
+    const newFlipped = [...flipped, index];
+    setFlipped(newFlipped);
+    
+    if (newFlipped.length === 2) {
+      setMoves(m => m + 1);
+      if (cards[newFlipped[0]] === cards[newFlipped[1]]) {
+        setSolved([...solved, ...newFlipped]); setFlipped([]);
+      } else {
+        setTimeout(() => setFlipped([]), 800); 
+      }
+    }
+  };
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-8 overflow-y-auto relative z-10 bg-slate-950">
+      <button onClick={onBack} className="absolute top-6 right-6 text-slate-400 hover:text-white px-5 py-2.5 bg-slate-800 rounded-xl font-bold">חזור למרכז</button>
+      <div className="text-center mb-8 mt-12 sm:mt-0">
+        <h2 className="text-5xl font-black text-blue-400 mb-3">זיכרון קפוא</h2>
+        <div className="inline-block bg-slate-800 px-6 py-2 rounded-full border border-slate-700 text-slate-300 font-bold text-xl">מהלכים: <span className="text-white">{moves}</span></div>
+        {solved.length === cards.length && cards.length > 0 && <p className="text-green-400 font-black text-2xl mt-4">כל הכבוד! סיימת את המשחק!</p>}
+      </div>
+
+      <div className="grid grid-cols-4 gap-4 bg-slate-900 p-6 rounded-3xl border border-slate-800">
+        {cards.map((emoji, index) => {
+          const isFlipped = flipped.includes(index) || solved.includes(index);
+          return (
+            <button key={index} onClick={() => handleCardClick(index)}
+              className={`w-16 h-16 sm:w-24 sm:h-24 rounded-2xl text-4xl sm:text-6xl flex items-center justify-center transition-all
+                ${isFlipped ? 'bg-blue-900 border-2 border-blue-400' : 'bg-slate-800 border-2 border-slate-700'}
+              `}
+            >
+              <span className={`${isFlipped ? 'opacity-100' : 'opacity-0'}`}>{emoji}</span>
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => { setCards(emojis.sort(() => Math.random() - 0.5)); setFlipped([]); setSolved([]); setMoves(0); }} className="mt-10 bg-slate-800 text-white font-bold py-4 px-10 rounded-full border border-slate-600 text-xl">ערבב והתחל מחדש</button>
+    </div>
+  );
+}
+
+function RPSGame({ onBack }) {
+  const [playerChoice, setPlayerChoice] = useState(null);
+  const [botChoice, setBotChoice] = useState(null);
+  const [result, setResult] = useState('');
+  const [score, setScore] = useState({ player: 0, bot: 0 });
+
+  const choices = [
+    { id: 'rock', emoji: '✊', name: 'אבן', beats: 'scissors' },
+    { id: 'paper', emoji: '✋', name: 'נייר', beats: 'rock' },
+    { id: 'scissors', emoji: '✌️', name: 'מספריים', beats: 'paper' }
+  ];
+
+  const play = (choice) => {
+    const botPick = choices[Math.floor(Math.random() * choices.length)];
+    setPlayerChoice(choice);
+    setBotChoice(botPick);
+
+    if (choice.id === botPick.id) {
+      setResult('תיקו!');
+    } else if (choice.beats === botPick.id) {
+      setResult('ניצחת!'); setScore(s => ({ ...s, player: s.player + 1 }));
+    } else {
+      setResult('הבוט ניצח!'); setScore(s => ({ ...s, bot: s.bot + 1 }));
+    }
+  };
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-8 overflow-y-auto relative z-10 bg-slate-950">
+      <button onClick={onBack} className="absolute top-6 right-6 text-slate-400 hover:text-white px-5 py-2.5 bg-slate-800 rounded-xl font-bold">חזור למרכז</button>
+      <div className="text-center mb-12 mt-12 sm:mt-0">
+        <h2 className="text-5xl font-black text-purple-400 mb-4">אבן, נייר, מספריים</h2>
+        <div className="flex gap-10 justify-center mt-6 text-2xl font-black bg-slate-900 p-5 rounded-2xl border border-slate-700">
+          <div className="text-cyan-400 flex flex-col items-center"><span>אתה</span><span className="text-4xl">{score.player}</span></div>
+          <div className="w-px bg-slate-700"></div>
+          <div className="text-red-400 flex flex-col items-center"><span>בוט הקור</span><span className="text-4xl">{score.bot}</span></div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap justify-center gap-8 mb-16">
+        {choices.map(c => (
+          <button key={c.id} onClick={() => play(c)} className={`w-28 h-28 sm:w-36 sm:h-36 bg-slate-800 rounded-full text-6xl sm:text-7xl border-4 border-slate-700 flex items-center justify-center`}>
+            {c.emoji}
+          </button>
+        ))}
+      </div>
+
+      {playerChoice && (
+        <div className="text-center bg-slate-900 p-8 rounded-3xl border border-slate-700 w-full max-w-lg">
+          <div className="flex justify-between items-center text-5xl sm:text-7xl mb-8">
+            <div className="flex flex-col items-center"><span className="text-sm text-cyan-400 mb-3 font-bold">אתה בחרת</span>{playerChoice.emoji}</div>
+            <div className="text-3xl font-black text-slate-600">VS</div>
+            <div className="flex flex-col items-center"><span className="text-sm text-red-400 mb-3 font-bold">הבוט בחר</span>{botChoice.emoji}</div>
+          </div>
+          <div className={`text-5xl font-black ${result === 'ניצחת!' ? 'text-green-400' : result === 'תיקו!' ? 'text-yellow-400' : 'text-red-500'}`}>
+            {result}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטת ניהול משתמשים
+// ==========================================
+function SettingsSystem({ users, currentUser, messages, firebaseUser, db, appId }) {
+  const [broadcastMsg, setBroadcastMsg] = useState('');
+  const [message, setMessage] = useState('');
+  const [confirmClear, setConfirmClear] = useState(null);
+
+  const showToast = (msg, isError = false) => { setMessage({ text: msg, isError }); setTimeout(() => setMessage(''), 3500); };
+
+  const handleDeleteUser = async (userId) => {
+    if(userId === currentUser.id) return showToast("אינך יכול למחוק את עצמך!", true);
+    if(!firebaseUser || !db) return;
+    
+    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_users', userId));
+    showToast('המשתמש נמחק מהמערכת (וממסד הנתונים).');
+  };
+
+  const handleToggleRole = async (userId, currentRole) => {
+    if(userId === currentUser.id) return showToast("אינך יכול לשנות הרשאה לעצמך מכאן!", true);
+    if(!firebaseUser || !db) return;
+    
+    const newRole = currentRole === 'admin' ? 'user' : 'admin';
+    const userToUpdate = users.find(u => u.id === userId);
+    if(userToUpdate) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_users', userId), { ...userToUpdate, role: newRole });
+        showToast(`ההרשאה שונתה ל-${newRole === 'admin' ? 'מנהל' : 'משתמש רגיל'} בהצלחה.`);
+    }
+  };
+
+  const handleBroadcast = async (e) => {
+    e.preventDefault();
+    if(!broadcastMsg.trim() || !firebaseUser || !db) return;
+    
+    const msgObj = { id: Date.now(), sender: 'מערכת (הכרזה)', text: broadcastMsg, timestamp: new Date().toISOString(), type: 'public', isAdminMessage: true };
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msgObj.id.toString()), msgObj);
+    setBroadcastMsg('');
+    showToast('ההודעה נשלחה לכל משתמשי האתר!');
+  };
+
+  const handleClearChat = async (type) => {
+    if (confirmClear === type) {
+      if(!firebaseUser || !db) return;
+      
+      let msgsToDelete = [];
+      if (type === 'public') msgsToDelete = messages.filter(m => m.type === 'public');
+      else if (type === 'bot') msgsToDelete = messages.filter(m => m.type === 'bot');
+      else if (type === 'all') msgsToDelete = messages;
+
+      for (const msg of msgsToDelete) {
+         await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_messages', msg.id.toString()));
+      }
+      
+      showToast('ההודעות נמחקו בהצלחה!'); setConfirmClear(null);
+    } else {
+      setConfirmClear(type); setTimeout(() => setConfirmClear(null), 4000);
+    }
+  };
+
+  return (
+    <div className="flex-1 p-4 sm:p-8 overflow-y-auto z-10 relative bg-slate-950">
+      <div className="max-w-6xl mx-auto space-y-8 pb-10">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-red-900 p-8 rounded-3xl border border-red-700">
+          <div className="flex items-center space-x-5 space-x-reverse">
+            <div className="bg-red-600 p-5 rounded-2xl">
+              <Shield className="w-12 h-12 text-white" />
+            </div>
+            <div>
+              <h2 className="text-4xl font-black text-white">ניהול מערכת מלא</h2>
+              <p className="text-red-200 mt-1 font-medium text-lg">שליטה אבסולוטית במשתמשים ובצ'אט.</p>
+            </div>
+          </div>
+          {message && <div className={`px-6 py-3 rounded-xl text-sm font-bold border ${message.isError ? 'bg-red-800 text-white border-red-500' : 'bg-green-600 text-white border-green-400'}`}>{message.text}</div>}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl">
+            <h3 className="text-2xl font-black mb-6 flex items-center gap-3 text-red-400"><Megaphone className="w-7 h-7" /> שידור הודעת הנהלה</h3>
+            <p className="text-slate-400 text-sm mb-6 font-medium">הודעה זו תופיע בצ'אט הכללי תחת שם המערכת ותסומן באדום בולט.</p>
+            <form onSubmit={handleBroadcast} className="space-y-4">
+              <textarea rows="3" value={broadcastMsg} onChange={(e) => setBroadcastMsg(e.target.value)} placeholder="הקלד את ההכרזה המטורפת שלך כאן..." className="w-full bg-slate-950 text-white border border-slate-700 rounded-2xl p-5 focus:outline-none focus:border-red-500 resize-none text-lg font-medium" />
+              <button type="submit" disabled={!broadcastMsg.trim()} className="w-full bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white font-black py-4 px-6 rounded-xl text-lg">שדר לכולם</button>
+            </form>
+          </div>
+
+          <div className="bg-red-950 border border-red-900 p-8 rounded-3xl">
+            <h3 className="text-2xl font-black mb-3 flex items-center gap-3 text-red-500"><AlertTriangle className="w-7 h-7" /> אזור סכנה ומחיקות</h3>
+            <p className="text-red-300 text-sm mb-6 font-medium">היזהר! פעולות כאן משפיעות על הדאטה של האתר ולא ניתן לבטל אותן.</p>
+            
+            <div className="space-y-4">
+              <button onClick={() => handleClearChat('public')} className={`w-full font-black py-4 rounded-xl border text-lg ${confirmClear === 'public' ? 'bg-red-600 text-white border-red-400' : 'bg-red-900/50 text-red-400 border-red-800'}`}>
+                {confirmClear === 'public' ? '⚠️ אישור סופי: מחק צ\'אט כללי!' : 'מחק היסטוריית צ\'אט כללי'}
+              </button>
+              
+              <button onClick={() => handleClearChat('bot')} className={`w-full font-black py-4 rounded-xl border text-lg ${confirmClear === 'bot' ? 'bg-red-600 text-white border-red-400' : 'bg-red-900/50 text-red-400 border-red-800'}`}>
+                {confirmClear === 'bot' ? '⚠️ אישור סופי: מחק שיחות בוט!' : 'מחק את כל שיחות הבוט של כולם'}
+              </button>
+
+              <button onClick={() => handleClearChat('all')} className={`w-full font-black py-4 rounded-xl border text-lg ${confirmClear === 'all' ? 'bg-red-600 text-white border-red-400' : 'bg-red-900 text-red-400 border-red-800'}`}>
+                {confirmClear === 'all' ? '⚠️ אישור סופי: מחק הכל (כללי+פרטי+בוט)!' : 'מחיקה טוטאלית של כל ההודעות במערכת'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl">
+          <div className="flex justify-between items-center mb-8">
+            <h3 className="text-2xl font-black flex items-center gap-3"><UserCog className="w-7 h-7 text-cyan-400" /> רשימת משתמשים במערכת</h3>
+            <span className="bg-slate-800 text-cyan-400 font-bold px-4 py-1.5 rounded-full">סה"כ: {users.length}</span>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-slate-800">
+            <table className="w-full text-right border-collapse bg-slate-950">
+              <thead>
+                <tr className="bg-slate-900 border-b border-slate-800 text-slate-400 text-sm font-bold">
+                  <th className="p-5">מזהה</th><th className="p-5">שם משתמש</th><th className="p-5">סיסמה</th><th className="p-5">הרשאה</th><th className="p-5 text-center">פעולות הנהלה</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map(user => (
+                  <tr key={user.id} className="border-b border-slate-800 hover:bg-slate-800">
+                    <td className="p-5 text-slate-500 font-mono text-xs">#{user.id.slice(-4)}</td>
+                    <td className="p-5 font-black text-white text-lg">{user.username} {user.id === currentUser.id && <span className="text-[10px] bg-orange-600 text-white px-2.5 py-1 rounded-full mr-2 font-bold">אתה</span>}</td>
+                    <td className="p-5 text-slate-400 font-mono">{user.password}</td>
+                    <td className="p-5">
+                      {user.role === 'admin' ? <span className="text-orange-400 px-3 py-1.5 rounded-lg border border-orange-900 inline-flex items-center gap-1.5 text-sm font-bold"><ShieldAlert className="w-4 h-4" /> מנהל</span> : <span className="text-slate-300 px-3 py-1.5 rounded-lg border border-slate-700 inline-flex items-center gap-1.5 text-sm font-bold"><User className="w-4 h-4" /> משתמש</span>}
+                    </td>
+                    <td className="p-5 flex justify-center gap-3">
+                      <button onClick={() => handleToggleRole(user.id, user.role)} disabled={user.id === currentUser.id} className="bg-slate-800 hover:bg-cyan-900 text-white disabled:opacity-30 px-5 py-2.5 rounded-xl text-sm border border-slate-700 font-bold">
+                        {user.role === 'admin' ? 'הורד למשתמש' : 'קדם למנהל'}
+                      </button>
+                      <button onClick={() => handleDeleteUser(user.id)} disabled={user.id === currentUser.id} className="bg-slate-800 hover:bg-red-600 text-red-400 hover:text-white disabled:opacity-30 p-2.5 rounded-xl border border-slate-700">
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// קומפוננטה חדשה: ניהול והגדרות בוט ומערכת
+// ==========================================
+function BotSettingsSystem({ botSettings, firebaseUser, db, appId }) {
+  const [greeting, setGreeting] = useState(botSettings.greeting);
+  const [systemPrompt, setSystemPrompt] = useState(botSettings.systemPrompt || INITIAL_BOT_SETTINGS.systemPrompt);
+  const [toast, setToast] = useState('');
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(''), 3000); };
+
+  const handleSaveSettings = async () => {
+    if(!firebaseUser || !db) return;
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'app_bot_settings', 'settings'), { greeting, systemPrompt });
+    showToast('הגדרות הבינה המלאכותית עודכנו בענן בהצלחה!');
+  };
+
+  return (
+    <div className="flex-1 p-4 sm:p-8 overflow-y-auto z-10 relative bg-slate-950">
+       <div className="max-w-4xl mx-auto space-y-8 pb-10">
+        
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-orange-900 p-8 rounded-3xl border border-orange-700">
+          <div className="flex items-center space-x-5 space-x-reverse">
+            <div className="bg-orange-600 p-5 rounded-2xl">
+              <Bot className="w-12 h-12 text-white" />
+            </div>
+            <div>
+              <h2 className="text-4xl font-black text-white">הגדרות בינה מלאכותית (ג'מיני)</h2>
+              <p className="text-orange-200 mt-1 font-medium text-lg">שליטה מלאה באישיות של הבוט באמצעות Prompts.</p>
+            </div>
+          </div>
+          {toast && <div className="px-6 py-3 rounded-xl text-sm font-bold border bg-green-600 text-white border-green-400">{toast}</div>}
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl space-y-8">
+          
+          <div>
+            <h3 className="text-2xl font-black mb-4 text-white">משפט פתיחה</h3>
+            <p className="text-slate-400 text-sm mb-3">זהו המשפט הראשון שהבוט אומר כשנכנסים למסך שלו.</p>
+            <textarea 
+              rows="2" value={greeting} onChange={(e) => setGreeting(e.target.value)} 
+              className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-4 focus:outline-none focus:border-orange-500 resize-none font-medium text-lg" 
+            />
+          </div>
+
+          <div className="w-full h-px bg-slate-800"></div>
+
+          <div>
+             <h3 className="text-2xl font-black mb-4 text-white">הוראות מערכת (System Prompt)</h3>
+             <p className="text-slate-400 text-sm mb-4">כאן אתה יכול להגדיר איך הבוט מבוסס ה-AI יתנהג. תגיד לו מה האישיות שלו, איך לענות ומה אסור לו להגיד!</p>
+             
+             <textarea 
+              rows="6" value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} 
+              className="w-full bg-slate-950 text-white border border-slate-700 rounded-xl p-4 focus:outline-none focus:border-orange-500 resize-none font-medium text-base leading-relaxed" 
+              placeholder="כתוב את ההנחיות למודל ה-AI..."
+             />
+          </div>
+
+          <button onClick={handleSaveSettings} className="w-full bg-orange-600 hover:bg-orange-500 text-white font-black py-4 px-6 rounded-xl text-xl mt-4">
+            שמור הגדרות מנוע AI
+          </button>
+        </div>
+       </div>
+    </div>
+  );
+}
